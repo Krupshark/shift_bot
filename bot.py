@@ -1,4 +1,5 @@
 import logging
+import re
 from datetime import datetime, timedelta
 import gspread
 from aiogram import Bot, Dispatcher, types
@@ -26,81 +27,129 @@ logging.basicConfig(level=logging.INFO)
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-def get_today_shift(day_offset=0):
-    """Читает Google Таблицу и ищет сотрудников со сменой 22 в указанный день.
-    day_offset: 0 — сегодня, -1 — вчера, +1 — завтра и т.д."""
-    try:
-        gc = gspread.service_account(filename='credentials.json')
-        sheet = gc.open_by_key(SHEET_ID).worksheet(SHEET_NAME)
-        data = sheet.get_all_values()
-    except Exception as e:
-        return f"❌ Ошибка подключения к таблице: {e}"
+
+def normalize_date(value: str) -> str:
+    """
+    Приводит значение ячейки/искомой даты к единому виду:
+    - убирает пробелы
+    - убирает ведущий ноль у дня (01 → 1)
+    - убирает точку в конце сокращения месяца
+    - приводит к нижнему регистру
+    """
+    if not value:
+        return ""
+    value = str(value).strip().lower().replace(" ", "")
+    # убираем ведущий ноль: 01.авг → 1.авг
+    value = re.sub(r"^0(\d)", r"\1", value)
+    # убираем точку в самом конце (если есть)
+    value = re.sub(r"\.$", "", value)
+    return value
+
+
+def get_today_shift(day_offset: int = 0, data: list | None = None) -> str:
+    """
+    Читает Google Таблицу и ищет сотрудников со сменой 22.
+    day_offset: 0 — сегодня, -1 — вчера, +1 — завтра.
+    data: можно передать готовые данные (для тестов), иначе читает из Google.
+    """
+    if data is None:
+        try:
+            gc = gspread.service_account(filename="credentials.json")
+            sheet = gc.open_by_key(SHEET_ID).worksheet(SHEET_NAME)
+            data = sheet.get_all_values()
+        except Exception as e:
+            return f"❌ Ошибка подключения к таблице: {e}"
 
     today = datetime.now() + timedelta(days=day_offset)
     month_num = today.month
     day = today.day
-    
-    # Русские полные названия месяцев (для поиска раздела)
+
     months_ru_full = {
-        1: 'Январь', 2: 'Февраль', 3: 'Март', 4: 'Апрель', 5: 'Май', 6: 'Июнь',
-        7: 'Июль', 8: 'Август', 9: 'Сентябрь', 10: 'Октябрь', 11: 'Ноябрь', 12: 'Декабрь'
+        1: "Январь", 2: "Февраль", 3: "Март", 4: "Апрель",
+        5: "Май", 6: "Июнь", 7: "Июль", 8: "Август",
+        9: "Сентябрь", 10: "Октябрь", 11: "Ноябрь", 12: "Декабрь"
     }
-    
-    # Русские сокращения месяцев с точкой (КАК В GOOGLE ТАБЛИЦЕ: "19.июн.")
+
     months_ru_short = {
-        1: 'янв.', 2: 'фев.', 3: 'мар.', 4: 'апр.', 5: 'май.', 6: 'июн.',
-        7: 'июл.', 8: 'авг.', 9: 'сен.', 10: 'окт.', 11: 'ноя.', 12: 'дек.'
+        1: "янв", 2: "фев", 3: "мар", 4: "апр",
+        5: "май", 6: "июн", 7: "июл", 8: "авг",
+        9: "сен", 10: "окт", 11: "ноя", 12: "дек"
     }
-    
-    current_month_name = months_ru_full.get(month_num, '')
-    month_str_short = months_ru_short.get(month_num, '')
-    target_date = f"{day}.{month_str_short}"  # "19.июн."
-    
-    # Шаг 1: Ищем строку с названием текущего месяца
+
+    month_variants = {
+        1: ["янв", "января"],
+        2: ["фев", "февраля"],
+        3: ["мар", "марта"],
+        4: ["апр", "апреля"],
+        5: ["май", "мая"],
+        6: ["июн", "июня"],
+        7: ["июл", "июля"],
+        8: ["авг", "августа"],
+        9: ["сен", "сентября", "сент"],
+        10: ["окт", "октября"],
+        11: ["ноя", "ноября"],
+        12: ["дек", "декабря"],
+    }
+
+    current_month_name = months_ru_full.get(month_num, "")
+    short = months_ru_short.get(month_num, "")
+    target_norm = normalize_date(f"{day}.{short}")
+
+    # 1. Ищем раздел месяца
     month_row_idx = -1
     for i, row in enumerate(data):
         if row and row[0].strip() == current_month_name:
             month_row_idx = i
             break
-    
+
     if month_row_idx == -1:
         return f"⚠️ Не нашел раздел '{current_month_name}' в таблице."
-    
-    # Шаг 2: Ищем дату в строках с заголовками (2-4 строки после названия месяца)
+
+    # 2. Ищем колонку с датой
     date_col_idx = -1
-    for row_idx in range(month_row_idx + 1, min(month_row_idx + 4, len(data))):
+    search_end = min(month_row_idx + 7, len(data))
+
+    for row_idx in range(month_row_idx + 1, search_end):
         for col_idx, cell_value in enumerate(data[row_idx]):
-            if str(cell_value).strip() == target_date:
+            cell_norm = normalize_date(cell_value)
+
+            if cell_norm == target_norm:
                 date_col_idx = col_idx
+                break
+
+            for variant in month_variants.get(month_num, []):
+                if cell_norm == normalize_date(f"{day}.{variant}"):
+                    date_col_idx = col_idx
+                    break
+
+            if date_col_idx != -1:
                 break
         if date_col_idx != -1:
             break
-    
-    if date_col_idx == -1:
-        return f"⚠️ Не нашел колонку с датой '{target_date}' в разделе '{current_month_name}'."
 
-    # Шаг 3: Ищем сотрудников со сменой 22 ТОЛЬКО в текущем месяце
+    if date_col_idx == -1:
+        return (
+            f"⚠️ Не нашел колонку с датой '{day}.{short}' "
+            f"в разделе '{current_month_name}'."
+        )
+
+    # 3. Ищем сотрудников со сменой 22
     employees_on_duty = []
-    
-    # Ищем сотрудников СРАЗУ после строки с названием месяца
+
     for row_idx in range(month_row_idx + 1, len(data)):
         row = data[row_idx]
-        if len(row) > 0 and len(row) > date_col_idx:
-            name = str(row[0]).strip()
-            shift_value = str(row[date_col_idx]).strip()
-            
-            # Проверяем, что это сотрудник и у него смена 22
-            if name and any(emp in name for emp in KNOWN_EMPLOYEES) and shift_value == "22":
-                employees_on_duty.append(name)
-        
-        # Если дошли до следующего месяца — останавливаемся
-        if row and row[0].strip() in list(months_ru_full.values()):
+
+        if row and row[0].strip() in months_ru_full.values():
             break
 
-    if not employees_on_duty:
-        return f"📅 На {today.strftime('%d.%m.%Y')} в смене (22 часа) никого нет."
-    
-    # Формируем подпись в зависимости от day_offset
+        if len(row) > date_col_idx:
+            name = str(row[0]).strip()
+            shift_value = str(row[date_col_idx]).strip()
+
+            if name and any(emp in name for emp in KNOWN_EMPLOYEES) and shift_value == "22":
+                employees_on_duty.append(name)
+
+    # Формируем ответ
     if day_offset == 0:
         day_label = "сегодня"
     elif day_offset == -1:
@@ -108,11 +157,15 @@ def get_today_shift(day_offset=0):
     elif day_offset == 1:
         day_label = "завтра"
     else:
-        day_label = today.strftime('%d.%m.%Y')
+        day_label = today.strftime("%d.%m.%Y")
+
+    if not employees_on_duty:
+        return f"📅 На {day_label} ({today.strftime('%d.%m.%Y')}) в смене (22 часа) никого нет."
 
     result = f"📅 **Смена на {day_label} ({today.strftime('%d.%m.%Y')}):**\n\n"
     result += "\n".join(f"✅ {name}" for name in employees_on_duty)
     return result
+
 
 @dp.message(Command("start", "help"))
 async def cmd_start(message: Message):
@@ -151,6 +204,7 @@ async def cmd_tomorrow(message: Message):
 async def main():
     print("✅ Бот успешно запущен!")
     await dp.start_polling(bot)
+
 
 if __name__ == "__main__":
     import asyncio
