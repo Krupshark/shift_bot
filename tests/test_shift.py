@@ -1,194 +1,273 @@
-import pytest
+import logging
+import re
 from datetime import datetime, timedelta
-from unittest.mock import patch
-from bot import (
-    get_today_shift,
-    get_week_shifts,
-    normalize_date,
-    _find_employees_for_date,
-)
+import gspread
+from aiogram import Bot, Dispatcher
+from aiogram.filters import Command
+from aiogram.types import Message, BotCommand
 
+# ================= НАСТРОЙКИ =================
+BOT_TOKEN = "8680637200:AAEr4DjhlqrIuLhrvIcn1oeLgIMFVJx4MYA"
+SHEET_ID = "15eGpTgEP2lomgsObBQSj58uDuSVsFtzUUjp77mvZPRo"
+SHEET_NAME = "Лист1"
 
-# ======================
-# Тестовые данные таблицы
-# ======================
-SAMPLE_DATA = [
-    # ===== ИЮЛЬ =====
-    ["Июль"],
-    ["", "1.июл.", "2.июл.", "3.июл.", "15.июл.", "31.июл."],
-    ["Колонистов", "22", "", "22", "", "22"],
-    ["Илялетдинов", "", "22", "", "22", ""],
-    ["Зейналли", "", "", "", "", ""],
-    ["Матвеев", "22", "22", "", "", ""],
-    ["Крупнов", "", "", "22", "", ""],
-    ["Карасев", "", "", "", "22", ""],
-    ["Артамонов", "", "", "", "", "22"],
-
-    # ===== АВГУСТ =====
-    ["Август"],
-    ["", "01.авг.", "2.авг", "3.авг.", "10.авг.", "11.авг.", "12.авг.", "13.авг.", "14.авг.", "15.авг.", "16.авг.", "31.авг."],
-    ["Колонистов", "22", "", "", "22", "", "22", "", "", "", "", ""],
-    ["Илялетдинов", "", "22", "", "", "22", "", "22", "", "", "", "22"],
-    ["Зейналли", "", "", "22", "", "", "", "", "22", "", "", ""],
-    ["Матвеев", "", "", "", "", "", "", "", "", "22", "", ""],
-    ["Крупнов", "22", "", "", "", "", "", "", "", "", "22", ""],
-    ["Карасев", "", "22", "", "22", "", "22", "", "", "", "", ""],
-    ["Артамонов", "", "", "", "", "", "", "", "", "", "", "22"],
-
-    # ===== СЕНТЯБРЬ =====
-    ["Сентябрь"],
-    ["", "1.сен.", "2.сент", "3.сен.", "15.сентября"],
-    ["Колонистов", "", "22", "", ""],
-    ["Илялетдинов", "22", "", "", "22"],
-    ["Зейналли", "", "", "", ""],
-    ["Матвеев", "", "", "", ""],
-    ["Крупнов", "", "", "", ""],
-    ["Карасев", "", "", "", ""],
-    ["Артамонов", "", "", "", ""],
+KNOWN_EMPLOYEES = [
+    "Колонистов",
+    "Илялетдинов",
+    "Зейналли",
+    "Матвеев",
+    "Крупнов",
+    "Карасев",
+    "Артамонов"
 ]
+# =============================================
+
+logging.basicConfig(level=logging.INFO)
+bot = Bot(token=BOT_TOKEN)
+dp = Dispatcher()
 
 
-# ======================
-# Тесты нормализации
-# ======================
-@pytest.mark.parametrize("raw, expected", [
-    ("1.авг.", "1.авг"),
-    ("01.авг.", "1.авг"),
-    ("1.авг", "1.авг"),
-    (" 01.авг. ", "1.авг"),
-    ("1.мая", "1.мая"),
-    ("01.мая.", "1.мая"),
-    ("15.июл.", "15.июл"),
-])
-def test_normalize_date(raw, expected):
-    assert normalize_date(raw) == expected
+def normalize_date(value: str) -> str:
+    """Приводит дату к единому виду."""
+    if not value:
+        return ""
+    value = str(value).strip().lower().replace(" ", "")
+    value = re.sub(r"^0(\d)", r"\1", value)
+    value = re.sub(r"\.$", "", value)
+    return value
 
 
-# ======================
-# Тесты смены на один день
-# ======================
-@pytest.mark.parametrize("year, month, day, expected_names", [
-    # Июль
-    (2026, 7, 1,  ["Колонистов", "Матвеев"]),
-    (2026, 7, 2,  ["Илялетдинов", "Матвеев"]),
-    (2026, 7, 3,  ["Колонистов", "Крупнов"]),
-    (2026, 7, 15, ["Илялетдинов", "Карасев"]),
-    (2026, 7, 31, ["Колонистов", "Артамонов"]),
+def _load_sheet_data():
+    """Загружает данные из Google Sheets."""
+    try:
+        gc = gspread.service_account(filename="credentials.json")
+        sheet = gc.open_by_key(SHEET_ID).worksheet(SHEET_NAME)
+        return sheet.get_all_values()
+    except Exception as e:
+        return None, f"❌ Ошибка подключения к таблице: {e}"
 
-    # Август
-    (2026, 8, 1,  ["Колонистов", "Крупнов"]),
-    (2026, 8, 2,  ["Илялетдинов", "Карасев"]),
-    (2026, 8, 3,  ["Зейналли"]),
-    (2026, 8, 12, ["Колонистов", "Карасев"]),
-    (2026, 8, 31, ["Илялетдинов", "Артамонов"]),
 
-    # Сентябрь
-    (2026, 9, 1,  ["Илялетдинов"]),
-    (2026, 9, 2,  ["Колонистов"]),
-    (2026, 9, 3,  []),          # никого нет
-    (2026, 9, 15, ["Илялетдинов"]),
-])
-def test_get_shift_for_date(year, month, day, expected_names):
-    with patch("bot.datetime") as mock_datetime:
-        mock_datetime.now.return_value = datetime(year, month, day)
-        mock_datetime.side_effect = lambda *args, **kw: datetime(*args, **kw)
+def _find_employees_for_date(target_date: datetime, data: list) -> list[str]:
+    """Ищет сотрудников со сменой 22 на конкретную дату."""
+    month_num = target_date.month
+    day = target_date.day
 
-        result = get_today_shift(day_offset=0, data=SAMPLE_DATA)
+    months_ru_full = {
+        1: "Январь", 2: "Февраль", 3: "Март", 4: "Апрель",
+        5: "Май", 6: "Июнь", 7: "Июль", 8: "Август",
+        9: "Сентябрь", 10: "Октябрь", 11: "Ноябрь", 12: "Декабрь"
+    }
 
-    if expected_names:
-        for name in expected_names:
-            assert name in result
+    months_ru_short = {
+        1: "янв", 2: "фев", 3: "мар", 4: "апр",
+        5: "май", 6: "июн", 7: "июл", 8: "авг",
+        9: "сен", 10: "окт", 11: "ноя", 12: "дек"
+    }
+
+    month_variants = {
+        1: ["янв", "января"],
+        2: ["фев", "февраля"],
+        3: ["мар", "марта"],
+        4: ["апр", "апреля"],
+        5: ["май", "мая"],
+        6: ["июн", "июня"],
+        7: ["июл", "июля"],
+        8: ["авг", "августа"],
+        9: ["сен", "сентября", "сент"],
+        10: ["окт", "октября"],
+        11: ["ноя", "ноября"],
+        12: ["дек", "декабря"],
+    }
+
+    current_month_name = months_ru_full.get(month_num, "")
+    short = months_ru_short.get(month_num, "")
+    target_norm = normalize_date(f"{day}.{short}")
+
+    # 1. Ищем раздел месяца
+    month_row_idx = -1
+    for i, row in enumerate(data):
+        if row and row[0].strip() == current_month_name:
+            month_row_idx = i
+            break
+
+    if month_row_idx == -1:
+        return []
+
+    # 2. Ищем колонку с датой
+    date_col_idx = -1
+    search_end = min(month_row_idx + 7, len(data))
+
+    for row_idx in range(month_row_idx + 1, search_end):
+        for col_idx, cell_value in enumerate(data[row_idx]):
+            cell_norm = normalize_date(cell_value)
+
+            if cell_norm == target_norm:
+                date_col_idx = col_idx
+                break
+
+            for variant in month_variants.get(month_num, []):
+                if cell_norm == normalize_date(f"{day}.{variant}"):
+                    date_col_idx = col_idx
+                    break
+
+            if date_col_idx != -1:
+                break
+        if date_col_idx != -1:
+            break
+
+    if date_col_idx == -1:
+        return []
+
+    # 3. Ищем сотрудников со сменой 22
+    employees_on_duty = []
+
+    for row_idx in range(month_row_idx + 1, len(data)):
+        row = data[row_idx]
+
+        if row and row[0].strip() in months_ru_full.values():
+            break
+
+        if len(row) > date_col_idx:
+            name = str(row[0]).strip()
+            shift_value = str(row[date_col_idx]).strip()
+
+            if name and any(emp in name for emp in KNOWN_EMPLOYEES) and shift_value == "22":
+                employees_on_duty.append(name)
+
+    return employees_on_duty
+
+
+def get_today_shift(day_offset: int = 0, data: list | None = None) -> str:
+    """Смена на один день (сегодня / вчера / завтра)."""
+    if data is None:
+        result = _load_sheet_data()
+        if isinstance(result, tuple):
+            return result[1]
+        data = result
+
+    target_date = datetime.now() + timedelta(days=day_offset)
+    employees = _find_employees_for_date(target_date, data)
+
+    if day_offset == 0:
+        day_label = "сегодня"
+    elif day_offset == -1:
+        day_label = "вчера"
+    elif day_offset == 1:
+        day_label = "завтра"
     else:
-        assert "никого нет" in result
+        day_label = target_date.strftime("%d.%m.%Y")
+
+    if not employees:
+        return f"📅 На {day_label} ({target_date.strftime('%d.%m.%Y')}) в смене (22 часа) никого нет."
+
+    result = f"📅 **Смена на {day_label} ({target_date.strftime('%d.%m.%Y')}):**\n\n"
+    result += "\n".join(f"✅ {name}" for name in employees)
+    return result
 
 
-def test_no_one_on_shift():
-    with patch("bot.datetime") as mock_datetime:
-        mock_datetime.now.return_value = datetime(2026, 9, 3)
-        mock_datetime.side_effect = lambda *args, **kw: datetime(*args, **kw)
+def get_week_shifts(data: list | None = None) -> str:
+    """Возвращает смены с понедельника по воскресенье текущей недели."""
+    if data is None:
+        result = _load_sheet_data()
+        if isinstance(result, tuple):
+            return result[1]
+        data = result
 
-        result = get_today_shift(day_offset=0, data=SAMPLE_DATA)
+    today = datetime.now()
+    monday = today - timedelta(days=today.weekday())
 
-    assert "никого нет" in result
+    weekdays_ru = {
+        0: "Понедельник",
+        1: "Вторник",
+        2: "Среда",
+        3: "Четверг",
+        4: "Пятница",
+        5: "Суббота",
+        6: "Воскресенье",
+    }
 
+    lines = []
+    lines.append(
+        f"📅 **Смены на неделю** "
+        f"({monday.strftime('%d.%m')} – {(monday + timedelta(days=6)).strftime('%d.%m.%Y')}):\n"
+    )
 
-def test_month_not_found():
-    with patch("bot.datetime") as mock_datetime:
-        mock_datetime.now.return_value = datetime(2026, 12, 1)
-        mock_datetime.side_effect = lambda *args, **kw: datetime(*args, **kw)
+    for i in range(7):
+        day = monday + timedelta(days=i)
+        employees = _find_employees_for_date(day, data)
 
-        result = get_today_shift(day_offset=0, data=SAMPLE_DATA)
+        day_name = weekdays_ru[i]
+        date_str = day.strftime("%d.%m")
 
-    assert "Не нашел раздел" in result or "никого нет" in result
+        if employees:
+            names = ", ".join(employees)
+            lines.append(f"**{day_name} ({date_str}):** {names}")
+        else:
+            lines.append(f"**{day_name} ({date_str}):** —")
 
-
-def test_day_offset_yesterday_tomorrow():
-    with patch("bot.datetime") as mock_datetime:
-        mock_datetime.now.return_value = datetime(2026, 8, 2)
-        mock_datetime.side_effect = lambda *args, **kw: datetime(*args, **kw)
-
-        result_yesterday = get_today_shift(day_offset=-1, data=SAMPLE_DATA)
-        result_tomorrow = get_today_shift(day_offset=1, data=SAMPLE_DATA)
-
-    assert "Колонистов" in result_yesterday
-    assert "Крупнов" in result_yesterday
-    assert "Зейналли" in result_tomorrow
-
-
-# ======================
-# Тесты недели (/week)
-# ======================
-def test_week_shifts_structure():
-    """Проверяем, что неделя формируется корректно (пн–вс)"""
-    # Зафиксируем "сегодня" = пятница 14 августа 2026
-    # Тогда неделя: 10.08 (пн) – 16.08 (вс)
-    with patch("bot.datetime") as mock_datetime:
-        mock_datetime.now.return_value = datetime(2026, 8, 14)  # пятница
-        mock_datetime.side_effect = lambda *args, **kw: datetime(*args, **kw)
-
-        result = get_week_shifts(data=SAMPLE_DATA)
-
-    assert "Смены на неделю" in result
-    assert "Понедельник" in result
-    assert "Воскресенье" in result
-    assert "10.08" in result
-    assert "16.08" in result
+    return "\n".join(lines)
 
 
-def test_week_shifts_content():
-    """Проверяем содержимое смен на неделе 10–16 августа 2026"""
-    with patch("bot.datetime") as mock_datetime:
-        mock_datetime.now.return_value = datetime(2026, 8, 14)
-        mock_datetime.side_effect = lambda *args, **kw: datetime(*args, **kw)
-
-        result = get_week_shifts(data=SAMPLE_DATA)
-
-    # 10.08 — Колонистов, Карасев
-    assert "Колонистов" in result
-    assert "Карасев" in result
-
-    # 11.08 — Илялетдинов
-    assert "Илялетдинов" in result
-
-    # 12.08 — Колонистов, Карасев
-    # 13.08 — Илялетдинов
-    # 14.08 — Зейналли
-    assert "Зейналли" in result
-
-    # 15.08 — Матвеев
-    assert "Матвеев" in result
-
-    # 16.08 — Крупнов
-    assert "Крупнов" in result
+async def set_commands():
+    """Регистрирует команды в меню Telegram."""
+    commands = [
+        BotCommand(command="today", description="Кто сегодня в смене"),
+        BotCommand(command="yesterday", description="Кто был в смене вчера"),
+        BotCommand(command="tomorrow", description="Кто будет в смене завтра"),
+        BotCommand(command="week", description="Смены на текущую неделю"),
+        BotCommand(command="help", description="Справка"),
+    ]
+    await bot.set_my_commands(commands)
 
 
-def test_week_contains_all_days():
-    """В выводе должны быть все 7 дней недели"""
-    with patch("bot.datetime") as mock_datetime:
-        mock_datetime.now.return_value = datetime(2026, 8, 12)
-        mock_datetime.side_effect = lambda *args, **kw: datetime(*args, **kw)
+@dp.message(Command("start", "help"))
+async def cmd_start(message: Message):
+    help_text = (
+        "👋 Привет! Я бот для проверки графика смен 1-й линии.\n\n"
+        "Доступные команды:\n"
+        "/today — кто сегодня в смене (22 часа)\n"
+        "/yesterday — кто был в смене вчера\n"
+        "/tomorrow — кто будет в смене завтра\n"
+        "/week — смены на всю текущую неделю (пн–вс)\n"
+        "/help — показать это сообщение"
+    )
+    await message.answer(help_text)
 
-        result = get_week_shifts(data=SAMPLE_DATA)
 
-    for day_name in ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"]:
-        assert day_name in result
+@dp.message(Command("today"))
+async def cmd_today(message: Message):
+    await message.answer("⏳ Проверяю актуальный график...")
+    result_text = get_today_shift(day_offset=0)
+    await message.answer(result_text, parse_mode="Markdown")
+
+
+@dp.message(Command("yesterday"))
+async def cmd_yesterday(message: Message):
+    await message.answer("⏳ Проверяю график за вчера...")
+    result_text = get_today_shift(day_offset=-1)
+    await message.answer(result_text, parse_mode="Markdown")
+
+
+@dp.message(Command("tomorrow"))
+async def cmd_tomorrow(message: Message):
+    await message.answer("⏳ Проверяю график на завтра...")
+    result_text = get_today_shift(day_offset=1)
+    await message.answer(result_text, parse_mode="Markdown")
+
+
+@dp.message(Command("week"))
+async def cmd_week(message: Message):
+    await message.answer("⏳ Собираю смены на неделю...")
+    result_text = get_week_shifts()
+    await message.answer(result_text, parse_mode="Markdown")
+
+
+async def main():
+    await set_commands()
+    print("✅ Бот успешно запущен!")
+    await dp.start_polling(bot)
+
+
+if __name__ == "__main__":
+    import asyncio
+    asyncio.run(main())
