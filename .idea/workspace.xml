@@ -1,9 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project version="4">
   <component name="ChangeListManager">
-    <list default="true" id="f599b5c6-7418-4a01-ac57-4e0d761ceab7" name="Changes" comment="">
-      <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-    </list>
+    <list default="true" id="f599b5c6-7418-4a01-ac57-4e0d761ceab7" name="Changes" comment="" />
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
     <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
@@ -86,7 +84,7 @@
       <updated>1782214874312</updated>
       <workItem from="1782214875846" duration="641000" />
       <workItem from="1786547152158" duration="2593000" />
-      <workItem from="1786781857439" duration="785000" />
+      <workItem from="1786781857439" duration="1101000" />
     </task>
     <servers />
   </component>

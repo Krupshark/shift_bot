@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 import gspread
 from aiogram import Bot, Dispatcher
 from aiogram.filters import Command
-from aiogram.types import Message
+from aiogram.types import Message, BotCommand
 
 # ================= НАСТРОЙКИ =================
 BOT_TOKEN = "8680637200:AAEr4DjhlqrIuLhrvIcn1oeLgIMFVJx4MYA"
@@ -48,10 +48,7 @@ def _load_sheet_data():
 
 
 def _find_employees_for_date(target_date: datetime, data: list) -> list[str]:
-    """
-    Ищет сотрудников со сменой 22 на конкретную дату.
-    Возвращает список фамилий.
-    """
+    """Ищет сотрудников со сменой 22 на конкретную дату."""
     month_num = target_date.month
     day = target_date.day
 
@@ -169,9 +166,7 @@ def get_today_shift(day_offset: int = 0, data: list | None = None) -> str:
 
 
 def get_week_shifts(data: list | None = None) -> str:
-    """
-    Возвращает смены с понедельника по воскресенье текущей недели.
-    """
+    """Возвращает смены с понедельника по воскресенье текущей недели."""
     if data is None:
         result = _load_sheet_data()
         if isinstance(result, tuple):
@@ -179,7 +174,6 @@ def get_week_shifts(data: list | None = None) -> str:
         data = result
 
     today = datetime.now()
-    # Понедельник текущей недели (weekday(): Пн=0 ... Вс=6)
     monday = today - timedelta(days=today.weekday())
 
     weekdays_ru = {
@@ -193,7 +187,10 @@ def get_week_shifts(data: list | None = None) -> str:
     }
 
     lines = []
-    lines.append(f"📅 **Смены на неделю** ({monday.strftime('%d.%m')} – {(monday + timedelta(days=6)).strftime('%d.%m.%Y')}):\n")
+    lines.append(
+        f"📅 **Смены на неделю** "
+        f"({monday.strftime('%d.%m')} – {(monday + timedelta(days=6)).strftime('%d.%m.%Y')}):\n"
+    )
 
     for i in range(7):
         day = monday + timedelta(days=i)
@@ -209,6 +206,18 @@ def get_week_shifts(data: list | None = None) -> str:
             lines.append(f"**{day_name} ({date_str}):** —")
 
     return "\n".join(lines)
+
+
+async def set_commands():
+    """Регистрирует команды в меню Telegram."""
+    commands = [
+        BotCommand(command="today", description="Кто сегодня в смене"),
+        BotCommand(command="yesterday", description="Кто был в смене вчера"),
+        BotCommand(command="tomorrow", description="Кто будет в смене завтра"),
+        BotCommand(command="week", description="Смены на текущую неделю"),
+        BotCommand(command="help", description="Справка"),
+    ]
+    await bot.set_my_commands(commands)
 
 
 @dp.message(Command("start", "help"))
@@ -254,6 +263,7 @@ async def cmd_week(message: Message):
 
 
 async def main():
+    await set_commands()
     print("✅ Бот успешно запущен!")
     await dp.start_polling(bot)
 
@@ -261,4 +271,3 @@ async def main():
 if __name__ == "__main__":
     import asyncio
     asyncio.run(main())
-    
