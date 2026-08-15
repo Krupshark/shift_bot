@@ -28,7 +28,6 @@ dp = Dispatcher()
 
 
 def normalize_date(value: str) -> str:
-    """Приводит дату к единому виду."""
     if not value:
         return ""
     value = str(value).strip().lower().replace(" ", "")
@@ -38,7 +37,6 @@ def normalize_date(value: str) -> str:
 
 
 def _load_sheet_data():
-    """Загружает данные из Google Sheets."""
     try:
         gc = gspread.service_account(filename="credentials.json")
         sheet = gc.open_by_key(SHEET_ID).worksheet(SHEET_NAME)
@@ -48,7 +46,6 @@ def _load_sheet_data():
 
 
 def _find_employees_for_date(target_date: datetime, data: list) -> list[str]:
-    """Ищет сотрудников со сменой 22 на конкретную дату."""
     month_num = target_date.month
     day = target_date.day
 
@@ -65,25 +62,16 @@ def _find_employees_for_date(target_date: datetime, data: list) -> list[str]:
     }
 
     month_variants = {
-        1: ["янв", "января"],
-        2: ["фев", "февраля"],
-        3: ["мар", "марта"],
-        4: ["апр", "апреля"],
-        5: ["май", "мая"],
-        6: ["июн", "июня"],
-        7: ["июл", "июля"],
-        8: ["авг", "августа"],
-        9: ["сен", "сентября", "сент"],
-        10: ["окт", "октября"],
-        11: ["ноя", "ноября"],
-        12: ["дек", "декабря"],
+        1: ["янв", "января"], 2: ["фев", "февраля"], 3: ["мар", "марта"],
+        4: ["апр", "апреля"], 5: ["май", "мая"], 6: ["июн", "июня"],
+        7: ["июл", "июля"], 8: ["авг", "августа"], 9: ["сен", "сентября", "сент"],
+        10: ["окт", "октября"], 11: ["ноя", "ноября"], 12: ["дек", "декабря"],
     }
 
     current_month_name = months_ru_full.get(month_num, "")
     short = months_ru_short.get(month_num, "")
     target_norm = normalize_date(f"{day}.{short}")
 
-    # 1. Ищем раздел месяца
     month_row_idx = -1
     for i, row in enumerate(data):
         if row and row[0].strip() == current_month_name:
@@ -93,23 +81,19 @@ def _find_employees_for_date(target_date: datetime, data: list) -> list[str]:
     if month_row_idx == -1:
         return []
 
-    # 2. Ищем колонку с датой
     date_col_idx = -1
     search_end = min(month_row_idx + 7, len(data))
 
     for row_idx in range(month_row_idx + 1, search_end):
         for col_idx, cell_value in enumerate(data[row_idx]):
             cell_norm = normalize_date(cell_value)
-
             if cell_norm == target_norm:
                 date_col_idx = col_idx
                 break
-
             for variant in month_variants.get(month_num, []):
                 if cell_norm == normalize_date(f"{day}.{variant}"):
                     date_col_idx = col_idx
                     break
-
             if date_col_idx != -1:
                 break
         if date_col_idx != -1:
@@ -118,19 +102,14 @@ def _find_employees_for_date(target_date: datetime, data: list) -> list[str]:
     if date_col_idx == -1:
         return []
 
-    # 3. Ищем сотрудников со сменой 22
     employees_on_duty = []
-
     for row_idx in range(month_row_idx + 1, len(data)):
         row = data[row_idx]
-
         if row and row[0].strip() in months_ru_full.values():
             break
-
         if len(row) > date_col_idx:
             name = str(row[0]).strip()
             shift_value = str(row[date_col_idx]).strip()
-
             if name and any(emp in name for emp in KNOWN_EMPLOYEES) and shift_value == "22":
                 employees_on_duty.append(name)
 
@@ -138,7 +117,6 @@ def _find_employees_for_date(target_date: datetime, data: list) -> list[str]:
 
 
 def get_today_shift(day_offset: int = 0, data: list | None = None) -> str:
-    """Смена на один день (сегодня / вчера / завтра)."""
     if data is None:
         result = _load_sheet_data()
         if isinstance(result, tuple):
@@ -166,7 +144,6 @@ def get_today_shift(day_offset: int = 0, data: list | None = None) -> str:
 
 
 def get_week_shifts(data: list | None = None) -> str:
-    """Возвращает смены с понедельника по воскресенье текущей недели."""
     if data is None:
         result = _load_sheet_data()
         if isinstance(result, tuple):
@@ -177,31 +154,22 @@ def get_week_shifts(data: list | None = None) -> str:
     monday = today - timedelta(days=today.weekday())
 
     weekdays_ru = {
-        0: "Понедельник",
-        1: "Вторник",
-        2: "Среда",
-        3: "Четверг",
-        4: "Пятница",
-        5: "Суббота",
-        6: "Воскресенье",
+        0: "Понедельник", 1: "Вторник", 2: "Среда", 3: "Четверг",
+        4: "Пятница", 5: "Суббота", 6: "Воскресенье",
     }
 
-    lines = []
-    lines.append(
-        f"📅 **Смены на неделю** "
-        f"({monday.strftime('%d.%m')} – {(monday + timedelta(days=6)).strftime('%d.%m.%Y')}):\n"
-    )
+    lines = [
+        f"📅 **Смены на неделю** ({monday.strftime('%d.%m')} – {(monday + timedelta(days=6)).strftime('%d.%m.%Y')}):\n"
+    ]
 
     for i in range(7):
         day = monday + timedelta(days=i)
         employees = _find_employees_for_date(day, data)
-
         day_name = weekdays_ru[i]
         date_str = day.strftime("%d.%m")
 
         if employees:
-            names = ", ".join(employees)
-            lines.append(f"**{day_name} ({date_str}):** {names}")
+            lines.append(f"**{day_name} ({date_str}):** {', '.join(employees)}")
         else:
             lines.append(f"**{day_name} ({date_str}):** —")
 
@@ -209,15 +177,15 @@ def get_week_shifts(data: list | None = None) -> str:
 
 
 async def set_commands():
-    """Регистрирует команды в меню Telegram."""
     commands = [
         BotCommand(command="today", description="Кто сегодня в смене"),
-        BotCommand(command="yesterday", description="Кто был в смене вчера"),
-        BotCommand(command="tomorrow", description="Кто будет в смене завтра"),
+        BotCommand(command="yesterday", description="Кто был вчера"),
+        BotCommand(command="tomorrow", description="Кто будет завтра"),
         BotCommand(command="week", description="Смены на текущую неделю"),
         BotCommand(command="help", description="Справка"),
     ]
     await bot.set_my_commands(commands)
+    print("✅ Команды меню успешно зарегистрированы")
 
 
 @dp.message(Command("start", "help"))
@@ -225,41 +193,37 @@ async def cmd_start(message: Message):
     help_text = (
         "👋 Привет! Я бот для проверки графика смен 1-й линии.\n\n"
         "Доступные команды:\n"
-        "/today — кто сегодня в смене (22 часа)\n"
-        "/yesterday — кто был в смене вчера\n"
-        "/tomorrow — кто будет в смене завтра\n"
-        "/week — смены на всю текущую неделю (пн–вс)\n"
-        "/help — показать это сообщение"
+        "/today — кто сегодня в смене\n"
+        "/yesterday — кто был вчера\n"
+        "/tomorrow — кто будет завтра\n"
+        "/week — смены на текущую неделю\n"
+        "/help — справка"
     )
     await message.answer(help_text)
 
 
 @dp.message(Command("today"))
 async def cmd_today(message: Message):
-    await message.answer("⏳ Проверяю актуальный график...")
-    result_text = get_today_shift(day_offset=0)
-    await message.answer(result_text, parse_mode="Markdown")
+    await message.answer("⏳ Проверяю график...")
+    await message.answer(get_today_shift(0), parse_mode="Markdown")
 
 
 @dp.message(Command("yesterday"))
 async def cmd_yesterday(message: Message):
-    await message.answer("⏳ Проверяю график за вчера...")
-    result_text = get_today_shift(day_offset=-1)
-    await message.answer(result_text, parse_mode="Markdown")
+    await message.answer("⏳ Проверяю график...")
+    await message.answer(get_today_shift(-1), parse_mode="Markdown")
 
 
 @dp.message(Command("tomorrow"))
 async def cmd_tomorrow(message: Message):
-    await message.answer("⏳ Проверяю график на завтра...")
-    result_text = get_today_shift(day_offset=1)
-    await message.answer(result_text, parse_mode="Markdown")
+    await message.answer("⏳ Проверяю график...")
+    await message.answer(get_today_shift(1), parse_mode="Markdown")
 
 
 @dp.message(Command("week"))
 async def cmd_week(message: Message):
     await message.answer("⏳ Собираю смены на неделю...")
-    result_text = get_week_shifts()
-    await message.answer(result_text, parse_mode="Markdown")
+    await message.answer(get_week_shifts(), parse_mode="Markdown")
 
 
 async def main():
