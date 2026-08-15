@@ -2,7 +2,7 @@ import logging
 import re
 from datetime import datetime, timedelta
 import gspread
-from aiogram import Bot, Dispatcher, types
+from aiogram import Bot, Dispatcher
 from aiogram.filters import Command
 from aiogram.types import Message
 
@@ -11,7 +11,6 @@ BOT_TOKEN = "8680637200:AAEr4DjhlqrIuLhrvIcn1oeLgIMFVJx4MYA"
 SHEET_ID = "15eGpTgEP2lomgsObBQSj58uDuSVsFtzUUjp77mvZPRo"
 SHEET_NAME = "Лист1"
 
-# ВСЕ фамилии из таблицы
 KNOWN_EMPLOYEES = [
     "Колонистов",
     "Илялетдинов",
@@ -29,40 +28,32 @@ dp = Dispatcher()
 
 
 def normalize_date(value: str) -> str:
-    """
-    Приводит значение ячейки/искомой даты к единому виду:
-    - убирает пробелы
-    - убирает ведущий ноль у дня (01 → 1)
-    - убирает точку в конце сокращения месяца
-    - приводит к нижнему регистру
-    """
+    """Приводит дату к единому виду."""
     if not value:
         return ""
     value = str(value).strip().lower().replace(" ", "")
-    # убираем ведущий ноль: 01.авг → 1.авг
     value = re.sub(r"^0(\d)", r"\1", value)
-    # убираем точку в самом конце (если есть)
     value = re.sub(r"\.$", "", value)
     return value
 
 
-def get_today_shift(day_offset: int = 0, data: list | None = None) -> str:
-    """
-    Читает Google Таблицу и ищет сотрудников со сменой 22.
-    day_offset: 0 — сегодня, -1 — вчера, +1 — завтра.
-    data: можно передать готовые данные (для тестов), иначе читает из Google.
-    """
-    if data is None:
-        try:
-            gc = gspread.service_account(filename="credentials.json")
-            sheet = gc.open_by_key(SHEET_ID).worksheet(SHEET_NAME)
-            data = sheet.get_all_values()
-        except Exception as e:
-            return f"❌ Ошибка подключения к таблице: {e}"
+def _load_sheet_data():
+    """Загружает данные из Google Sheets."""
+    try:
+        gc = gspread.service_account(filename="credentials.json")
+        sheet = gc.open_by_key(SHEET_ID).worksheet(SHEET_NAME)
+        return sheet.get_all_values()
+    except Exception as e:
+        return None, f"❌ Ошибка подключения к таблице: {e}"
 
-    today = datetime.now() + timedelta(days=day_offset)
-    month_num = today.month
-    day = today.day
+
+def _find_employees_for_date(target_date: datetime, data: list) -> list[str]:
+    """
+    Ищет сотрудников со сменой 22 на конкретную дату.
+    Возвращает список фамилий.
+    """
+    month_num = target_date.month
+    day = target_date.day
 
     months_ru_full = {
         1: "Январь", 2: "Февраль", 3: "Март", 4: "Апрель",
@@ -103,7 +94,7 @@ def get_today_shift(day_offset: int = 0, data: list | None = None) -> str:
             break
 
     if month_row_idx == -1:
-        return f"⚠️ Не нашел раздел '{current_month_name}' в таблице."
+        return []
 
     # 2. Ищем колонку с датой
     date_col_idx = -1
@@ -128,10 +119,7 @@ def get_today_shift(day_offset: int = 0, data: list | None = None) -> str:
             break
 
     if date_col_idx == -1:
-        return (
-            f"⚠️ Не нашел колонку с датой '{day}.{short}' "
-            f"в разделе '{current_month_name}'."
-        )
+        return []
 
     # 3. Ищем сотрудников со сменой 22
     employees_on_duty = []
@@ -149,7 +137,20 @@ def get_today_shift(day_offset: int = 0, data: list | None = None) -> str:
             if name and any(emp in name for emp in KNOWN_EMPLOYEES) and shift_value == "22":
                 employees_on_duty.append(name)
 
-    # Формируем ответ
+    return employees_on_duty
+
+
+def get_today_shift(day_offset: int = 0, data: list | None = None) -> str:
+    """Смена на один день (сегодня / вчера / завтра)."""
+    if data is None:
+        result = _load_sheet_data()
+        if isinstance(result, tuple):
+            return result[1]
+        data = result
+
+    target_date = datetime.now() + timedelta(days=day_offset)
+    employees = _find_employees_for_date(target_date, data)
+
     if day_offset == 0:
         day_label = "сегодня"
     elif day_offset == -1:
@@ -157,14 +158,57 @@ def get_today_shift(day_offset: int = 0, data: list | None = None) -> str:
     elif day_offset == 1:
         day_label = "завтра"
     else:
-        day_label = today.strftime("%d.%m.%Y")
+        day_label = target_date.strftime("%d.%m.%Y")
 
-    if not employees_on_duty:
-        return f"📅 На {day_label} ({today.strftime('%d.%m.%Y')}) в смене (22 часа) никого нет."
+    if not employees:
+        return f"📅 На {day_label} ({target_date.strftime('%d.%m.%Y')}) в смене (22 часа) никого нет."
 
-    result = f"📅 **Смена на {day_label} ({today.strftime('%d.%m.%Y')}):**\n\n"
-    result += "\n".join(f"✅ {name}" for name in employees_on_duty)
+    result = f"📅 **Смена на {day_label} ({target_date.strftime('%d.%m.%Y')}):**\n\n"
+    result += "\n".join(f"✅ {name}" for name in employees)
     return result
+
+
+def get_week_shifts(data: list | None = None) -> str:
+    """
+    Возвращает смены с понедельника по воскресенье текущей недели.
+    """
+    if data is None:
+        result = _load_sheet_data()
+        if isinstance(result, tuple):
+            return result[1]
+        data = result
+
+    today = datetime.now()
+    # Понедельник текущей недели (weekday(): Пн=0 ... Вс=6)
+    monday = today - timedelta(days=today.weekday())
+
+    weekdays_ru = {
+        0: "Понедельник",
+        1: "Вторник",
+        2: "Среда",
+        3: "Четверг",
+        4: "Пятница",
+        5: "Суббота",
+        6: "Воскресенье",
+    }
+
+    lines = []
+    lines.append(f"📅 **Смены на неделю** ({monday.strftime('%d.%m')} – {(monday + timedelta(days=6)).strftime('%d.%m.%Y')}):\n")
+
+    for i in range(7):
+        day = monday + timedelta(days=i)
+        employees = _find_employees_for_date(day, data)
+
+        day_name = weekdays_ru[i]
+        date_str = day.strftime("%d.%m")
+
+        if employees:
+            names = ", ".join(employees)
+            lines.append(f"**{day_name} ({date_str}):** {names}")
+        else:
+            lines.append(f"**{day_name} ({date_str}):** —")
+
+    return "\n".join(lines)
 
 
 @dp.message(Command("start", "help"))
@@ -172,9 +216,10 @@ async def cmd_start(message: Message):
     help_text = (
         "👋 Привет! Я бот для проверки графика смен 1-й линии.\n\n"
         "Доступные команды:\n"
-        "/today — узнать, кто сегодня в смене (22 часа)\n"
+        "/today — кто сегодня в смене (22 часа)\n"
         "/yesterday — кто был в смене вчера\n"
         "/tomorrow — кто будет в смене завтра\n"
+        "/week — смены на всю текущую неделю (пн–вс)\n"
         "/help — показать это сообщение"
     )
     await message.answer(help_text)
@@ -201,6 +246,13 @@ async def cmd_tomorrow(message: Message):
     await message.answer(result_text, parse_mode="Markdown")
 
 
+@dp.message(Command("week"))
+async def cmd_week(message: Message):
+    await message.answer("⏳ Собираю смены на неделю...")
+    result_text = get_week_shifts()
+    await message.answer(result_text, parse_mode="Markdown")
+
+
 async def main():
     print("✅ Бот успешно запущен!")
     await dp.start_polling(bot)
@@ -209,3 +261,4 @@ async def main():
 if __name__ == "__main__":
     import asyncio
     asyncio.run(main())
+    
